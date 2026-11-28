@@ -2,6 +2,7 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 
+import { isNonEmptyString } from '@sniptt/guards';
 import { isDefined } from 'twenty-shared/utils';
 import type Stripe from 'stripe';
 
@@ -34,7 +35,47 @@ export class StripeCustomerService {
     workspaceId: string,
   ) {
     await this.stripe.customers.update(stripeCustomerId, {
-      metadata: { workspaceId: workspaceId },
+      metadata: { workspaceId },
+    });
+  }
+
+  async getCustomerPartnerAndEmail(
+    stripeCustomerId: string,
+  ): Promise<{ partner: string | null; email: string | null }> {
+    const customer = await this.stripe.customers.retrieve(stripeCustomerId);
+
+    if ('deleted' in customer && customer.deleted === true) {
+      return { partner: null, email: null };
+    }
+
+    const partner = customer.metadata.partner;
+
+    return {
+      partner: isNonEmptyString(partner) ? partner : null,
+      email: customer.email,
+    };
+  }
+
+  async isPreviousCustomer({
+    email,
+    currentStripeCustomerId,
+  }: {
+    email: string;
+    currentStripeCustomerId?: string;
+  }): Promise<boolean> {
+    const { data: customers } = await this.stripe.customers.list({
+      email,
+      limit: 2,
+    });
+
+    return customers.some(
+      (customer) => customer.id !== currentStripeCustomerId,
+    );
+  }
+
+  async updateCustomerPartner(stripeCustomerId: string, partner: string) {
+    await this.stripe.customers.update(stripeCustomerId, {
+      metadata: { partner },
     });
   }
 
@@ -45,25 +86,30 @@ export class StripeCustomerService {
     return paymentMethods.length > 0;
   }
 
-  async createSetupIntent(
-    stripeCustomerId: string,
-  ): Promise<Stripe.SetupIntent> {
+  async createSetupIntent({
+    stripeCustomerId,
+    workspaceId,
+  }: {
+    stripeCustomerId: string;
+    workspaceId: string;
+  }): Promise<Stripe.SetupIntent> {
     return await this.stripe.setupIntents.create({
       customer: stripeCustomerId,
       usage: 'off_session',
       automatic_payment_methods: { enabled: true },
+      metadata: { workspaceId },
     });
   }
 
-  async ensureDefaultPaymentMethod(stripeCustomerId: string): Promise<void> {
+  async ensureDefaultPaymentMethod(stripeCustomerId: string): Promise<boolean> {
     const customer = await this.stripe.customers.retrieve(stripeCustomerId);
 
     if ('deleted' in customer && customer.deleted === true) {
-      return;
+      return false;
     }
 
     if (isDefined(customer.invoice_settings?.default_payment_method)) {
-      return;
+      return true;
     }
 
     const { data: paymentMethods } =
@@ -73,29 +119,53 @@ export class StripeCustomerService {
     const paymentMethodId = paymentMethods[0]?.id;
 
     if (!isDefined(paymentMethodId)) {
-      return;
+      return false;
     }
 
     await this.stripe.customers.update(stripeCustomerId, {
       invoice_settings: { default_payment_method: paymentMethodId },
     });
+
+    return true;
   }
 
-  async createStripeCustomer(
-    userEmail: string,
-    workspaceId: string,
-    customerName: string | undefined,
-  ) {
+  async setDefaultPaymentMethod({
+    stripeCustomerId,
+    stripePaymentMethodId,
+  }: {
+    stripeCustomerId: string;
+    stripePaymentMethodId: string;
+  }): Promise<void> {
+    await this.stripe.customers.update(stripeCustomerId, {
+      invoice_settings: { default_payment_method: stripePaymentMethodId },
+    });
+  }
+
+  async createStripeCustomer({
+    userEmail,
+    workspaceId,
+    customerName,
+    affiliatePartnerName,
+  }: {
+    userEmail: string;
+    workspaceId: string;
+    customerName: string | undefined;
+    affiliatePartnerName?: string;
+  }) {
     const customer = await this.stripe.customers.create({
       name: customerName,
       email: userEmail,
       metadata: {
         workspaceId,
+        ...(isNonEmptyString(affiliatePartnerName)
+          ? { partner: affiliatePartnerName }
+          : {}),
       },
     });
 
-    await this.billingCustomerRepository.save(workspaceId, {
+    await this.billingCustomerRepository.insert(workspaceId, {
       stripeCustomerId: customer.id,
+      stripeCustomerEmail: customer.email,
       hasPaymentMethod: false,
     });
 

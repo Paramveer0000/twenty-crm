@@ -2,7 +2,7 @@ import path from 'path';
 
 import { msg } from '@lingui/core/macro';
 import {
-  FieldMetadataType,
+  type FieldMetadataType,
   type FieldMetadataSettingsMapping,
 } from 'twenty-shared/types';
 import { isDefined } from 'twenty-shared/utils';
@@ -16,15 +16,18 @@ import { type QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialE
 
 import { type WorkspaceInternalContext } from 'src/engine/twenty-orm/interfaces/workspace-internal-context.interface';
 
-import { STANDARD_ERROR_MESSAGE } from 'src/engine/api/common/common-query-runners/errors/standard-error-message.constant';
-import { getFlatFieldsFromFlatObjectMetadata } from 'src/engine/api/graphql/workspace-schema-builder/utils/get-flat-fields-for-flat-object-metadata.util';
+import { STANDARD_ERROR_MESSAGE } from 'src/engine/constants/standard-error-message.constant';
+import { getFlatFieldsFromFlatObjectMetadata } from 'src/engine/metadata-modules/flat-object-metadata/utils/get-flat-fields-for-flat-object-metadata.util';
 import { FileEntity } from 'src/engine/core-modules/file/entities/file.entity';
-import { FILE_STATUS } from 'src/engine/core-modules/file/types/file-status.types';
+import { isFieldHoldingFiles } from 'src/engine/core-modules/file/files-field/utils/is-field-holding-files.util';
+import { readFilesValue } from 'src/engine/core-modules/file/files-field/utils/read-files-value.util';
+import { writeFilesValue } from 'src/engine/core-modules/file/files-field/utils/write-files-value.util';
+import { FILE_STATUS } from 'src/engine/core-modules/file/types/file-status.type';
 import { findFlatEntityByIdInFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-id-in-flat-entity-maps.util';
-import { type FlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/types/flat-field-metadata.type';
+import { type OrmFlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/types/orm-flat-field-metadata.type';
 import {
-  TwentyORMException,
-  TwentyORMExceptionCode,
+  TwentyOrmException,
+  TwentyOrmExceptionCode,
 } from 'src/engine/twenty-orm/exceptions/twenty-orm.exception';
 import { getObjectMetadataFromEntityTarget } from 'src/engine/twenty-orm/utils/get-object-metadata-from-entity-target.util';
 
@@ -96,8 +99,7 @@ export class FilesFieldSync {
       );
 
       for (const filesField of filesFields) {
-        const existingFilesValue = (existingRecord?.[filesField.name] ??
-          []) as FileItem[];
+        const existingFilesValue = this.readFiles(existingRecord, filesField);
 
         const diff = this.validateAndComputeFilesFieldDiff(
           entity as Record<string, unknown>,
@@ -119,6 +121,16 @@ export class FilesFieldSync {
       : null;
   }
 
+  isUpdatingFilesField(
+    updatePayload: Record<string, unknown>,
+    objectMetadataId: string,
+  ): boolean {
+    return this.isPayloadTouchingFilesFields(
+      updatePayload,
+      this.getFilesFields(objectMetadataId),
+    );
+  }
+
   computeFilesFieldDiffBeforeUpdateOne<Entity extends ObjectLiteral>(
     updatePayload: QueryDeepPartialEntity<Entity>,
     target: EntityTarget<Entity>,
@@ -131,22 +143,19 @@ export class FilesFieldSync {
 
     const filesFields = this.getFilesFields(objectMetadata.id);
 
-    if (filesFields.length === 0) {
-      return null;
-    }
-
-    const isModifyingFilesField = filesFields.some((filesField) =>
-      isDefined(updatePayload[filesField.name as keyof typeof updatePayload]),
-    );
-
-    if (!isModifyingFilesField) {
+    if (
+      !this.isPayloadTouchingFilesFields(
+        updatePayload as Record<string, unknown>,
+        filesFields,
+      )
+    ) {
       return null;
     }
 
     if (existingRecords.length !== 1) {
-      throw new TwentyORMException(
+      throw new TwentyOrmException(
         `Cannot update multiple records with files field at once`,
-        TwentyORMExceptionCode.INVALID_INPUT,
+        TwentyOrmExceptionCode.INVALID_INPUT,
         {
           userFriendlyMessage: msg`You can only update one record with files field at once.`,
         },
@@ -157,8 +166,7 @@ export class FilesFieldSync {
     const existingRecord = existingRecords[0];
 
     for (const filesField of filesFields) {
-      const existingFilesValue = (existingRecord?.[filesField.name] ??
-        []) as FileItem[];
+      const existingFilesValue = this.readFiles(existingRecord, filesField);
 
       const diff = this.validateAndComputeFilesFieldDiff(
         updatePayload as Record<string, unknown>,
@@ -243,9 +251,7 @@ export class FilesFieldSync {
         : undefined;
 
       for (const filesField of filesFields) {
-        const existingFilesValue = existingRecord
-          ? ((existingRecord[filesField.name] ?? []) as FileItem[])
-          : [];
+        const existingFilesValue = this.readFiles(existingRecord, filesField);
 
         const diff = this.validateAndComputeFilesFieldDiff(
           entity as Record<string, unknown>,
@@ -268,17 +274,23 @@ export class FilesFieldSync {
   }
 
   private validateFilesFieldMaxValues(
-    filesField: FlatFieldMetadata,
+    filesField: OrmFlatFieldMetadata,
     newFilesValue: FileItem[],
   ): void {
     const filesFieldMaxNumberOfValues = (
-      filesField.settings as FieldMetadataSettingsMapping[FieldMetadataType.FILES]
-    ).maxNumberOfValues;
+      filesField.settings as
+        | Partial<FieldMetadataSettingsMapping[FieldMetadataType.FILES]>
+        | null
+        | undefined
+    )?.maxNumberOfValues;
 
-    if (newFilesValue.length > filesFieldMaxNumberOfValues) {
-      throw new TwentyORMException(
+    if (
+      isDefined(filesFieldMaxNumberOfValues) &&
+      newFilesValue.length > filesFieldMaxNumberOfValues
+    ) {
+      throw new TwentyOrmException(
         `Max number of files is ${filesFieldMaxNumberOfValues}`,
-        TwentyORMExceptionCode.INVALID_INPUT,
+        TwentyOrmExceptionCode.INVALID_INPUT,
         {
           userFriendlyMessage: msg`Max number of files is ${filesFieldMaxNumberOfValues}`,
         },
@@ -298,9 +310,9 @@ export class FilesFieldSync {
       isDefined(expectedUniversalIdentifier) &&
       !fileEntity.path.includes(expectedUniversalIdentifier)
     ) {
-      throw new TwentyORMException(
+      throw new TwentyOrmException(
         `File ${fileId} was not uploaded for this field`,
-        TwentyORMExceptionCode.INVALID_INPUT,
+        TwentyOrmExceptionCode.INVALID_INPUT,
         {
           userFriendlyMessage: msg`File ${fileId} was not uploaded for this field. Please re-upload the file.`,
         },
@@ -310,13 +322,13 @@ export class FilesFieldSync {
 
   private validateAndComputeFilesFieldDiff(
     entity: Record<string, unknown>,
-    filesField: FlatFieldMetadata,
+    filesField: OrmFlatFieldMetadata,
     existingFilesValue: FileItem[],
   ): FilesFieldDiff | null {
-    const newFilesValue = entity[filesField.name] as
-      | FileItem[]
-      | null
-      | undefined;
+    const newFilesValue = readFilesValue({
+      record: entity,
+      field: filesField,
+    }) as FileItem[] | null | undefined;
 
     if (!isDefined(newFilesValue)) {
       return null;
@@ -412,10 +424,11 @@ export class FilesFieldSync {
       objectMetadata.id,
     );
 
-    const updatedEntities = this.updateEntitiesWithEnrichedFilesFieldValues(
+    const updatedEntities = this.updateEntitiesWithEnrichedFilesFieldValues({
       entities,
       filesFieldDiffByEntityIndex,
-    );
+      filesFields: this.getFilesFields(objectMetadata.id),
+    });
 
     return {
       entities: updatedEntities,
@@ -452,7 +465,21 @@ export class FilesFieldSync {
         const fieldUniversalIdentifier =
           fieldNameToUniversalIdentifier.get(fieldName);
 
+        const fileIdsAddedElsewhere = new Set(allFileIds.toAdd);
+
         diff.toAdd.forEach((file) => {
+          if (fileIdsAddedElsewhere.has(file.fileId)) {
+            const fileId = file.fileId;
+
+            throw new TwentyOrmException(
+              `File ${fileId} is listed by more than one record or field`,
+              TwentyOrmExceptionCode.INVALID_INPUT,
+              {
+                userFriendlyMessage: msg`File ${fileId} is listed more than once. Please re-upload the file.`,
+              },
+            );
+          }
+
           allFileIds.toAdd.add(file.fileId);
           allFileIdsToFetch.add(file.fileId);
           if (isDefined(fieldUniversalIdentifier)) {
@@ -500,9 +527,9 @@ export class FilesFieldSync {
           const fileEntity = existingFileMap.get(file.fileId);
 
           if (!fileEntity) {
-            throw new TwentyORMException(
+            throw new TwentyOrmException(
               `File not found: ${file.fileId}`,
-              TwentyORMExceptionCode.INVALID_INPUT,
+              TwentyOrmExceptionCode.INVALID_INPUT,
             );
           }
 
@@ -515,9 +542,9 @@ export class FilesFieldSync {
           if (!fileEntity.settings?.isTemporaryFile) {
             const fileId = file.fileId;
 
-            throw new TwentyORMException(
+            throw new TwentyOrmException(
               `File ${fileId} is already associated with a permanent files field`,
-              TwentyORMExceptionCode.INVALID_INPUT,
+              TwentyOrmExceptionCode.INVALID_INPUT,
               {
                 userFriendlyMessage: msg`File ${fileId} is already associated with a permanent files field. Please re-upload the file.`,
               },
@@ -527,12 +554,12 @@ export class FilesFieldSync {
           // Direct uploads stay PENDING until the client confirms the bytes
           // landed in storage (completeFileUpload): only confirmed files can
           // be attached to a record.
-          if (fileEntity.status !== FILE_STATUS.UPLOADED) {
+          if (fileEntity.status === FILE_STATUS.PENDING) {
             const fileId = file.fileId;
 
-            throw new TwentyORMException(
+            throw new TwentyOrmException(
               `File ${fileId} upload has not been completed`,
-              TwentyORMExceptionCode.INVALID_INPUT,
+              TwentyOrmExceptionCode.INVALID_INPUT,
               {
                 userFriendlyMessage: msg`File ${fileId} upload has not been completed. Please retry the upload.`,
               },
@@ -546,9 +573,9 @@ export class FilesFieldSync {
           const fileEntity = existingFileMap.get(file.fileId);
 
           if (!fileEntity) {
-            throw new TwentyORMException(
+            throw new TwentyOrmException(
               `File not found: ${file.fileId}`,
-              TwentyORMExceptionCode.INVALID_INPUT,
+              TwentyOrmExceptionCode.INVALID_INPUT,
             );
           }
 
@@ -559,9 +586,9 @@ export class FilesFieldSync {
           );
 
           if (fileEntity.settings?.isTemporaryFile) {
-            throw new TwentyORMException(
+            throw new TwentyOrmException(
               `File ${file.fileId} to update should not be a temporary file`,
-              TwentyORMExceptionCode.INVALID_INPUT,
+              TwentyOrmExceptionCode.INVALID_INPUT,
               {
                 userFriendlyMessage: STANDARD_ERROR_MESSAGE,
               },
@@ -580,15 +607,33 @@ export class FilesFieldSync {
     toRemove: Set<string>;
   }): Promise<void> {
     if (fileIds.toAdd.size > 0) {
-      await this.fileRepository.update(
-        { id: In([...fileIds.toAdd]) },
-        {
-          settings: {
-            isTemporaryFile: false,
-            toDelete: false,
-          },
-        },
+      const claimResult = await this.fileRepository
+        .createQueryBuilder()
+        .update(FileEntity)
+        .set({ settings: { isTemporaryFile: false, toDelete: false } })
+        .where({ id: In([...fileIds.toAdd]) })
+        .andWhere(`settings->>'isTemporaryFile' = 'true'`)
+        .returning(['id'])
+        .execute();
+
+      const claimedFileIds = new Set(
+        (claimResult.raw as Pick<FileEntity, 'id'>[]).map(({ id }) => id),
       );
+      const unclaimedFileIds = [...fileIds.toAdd].filter(
+        (fileId) => !claimedFileIds.has(fileId),
+      );
+
+      if (unclaimedFileIds.length > 0) {
+        const [fileId] = unclaimedFileIds;
+
+        throw new TwentyOrmException(
+          `Files ${unclaimedFileIds.join(', ')} were attached to another record first`,
+          TwentyOrmExceptionCode.INVALID_INPUT,
+          {
+            userFriendlyMessage: msg`File ${fileId} is already associated with a permanent files field. Please re-upload the file.`,
+          },
+        );
+      }
     }
 
     if (fileIds.toRemove.size > 0) {
@@ -598,10 +643,15 @@ export class FilesFieldSync {
 
   private updateEntitiesWithEnrichedFilesFieldValues<
     Entity extends ObjectLiteral,
-  >(
-    entities: QueryDeepPartialEntity<Entity>[],
-    filesFieldDiffByEntityIndex: FilesFieldDiffByEntityIndex,
-  ): QueryDeepPartialEntity<Entity>[] {
+  >({
+    entities,
+    filesFieldDiffByEntityIndex,
+    filesFields,
+  }: {
+    entities: QueryDeepPartialEntity<Entity>[];
+    filesFieldDiffByEntityIndex: FilesFieldDiffByEntityIndex;
+    filesFields: OrmFlatFieldMetadata[];
+  }): QueryDeepPartialEntity<Entity>[] {
     return entities.map((entity, index) => {
       const entityDiffs = filesFieldDiffByEntityIndex[index];
 
@@ -609,12 +659,16 @@ export class FilesFieldSync {
         return entity;
       }
 
-      const updatedEntity = { ...entity };
-      const updatedEntityAny = updatedEntity as Record<string, unknown>;
+      let updatedEntity = entity as Record<string, unknown>;
 
-      for (const [fieldName, diff] of Object.entries(entityDiffs)) {
-        const entityAny = entity as Record<string, unknown>;
-        const currentFiles = (entityAny[fieldName] ?? []) as FileItem[];
+      for (const filesField of filesFields) {
+        const diff = entityDiffs[filesField.name];
+
+        if (!isDefined(diff)) {
+          continue;
+        }
+
+        const currentFiles = this.readFiles(updatedEntity, filesField);
 
         const toAddMap = new Map(diff.toAdd.map((file) => [file.fileId, file]));
         const toUpdateMap = new Map(
@@ -628,14 +682,37 @@ export class FilesFieldSync {
           return enrichedFile || file;
         });
 
-        updatedEntityAny[fieldName] = updatedFiles;
+        updatedEntity = {
+          ...updatedEntity,
+          [filesField.name]: writeFilesValue({
+            fieldValue: updatedEntity[filesField.name],
+            field: filesField,
+            filesValue: updatedFiles,
+          }),
+        };
       }
 
-      return updatedEntity;
+      return updatedEntity as QueryDeepPartialEntity<Entity>;
     });
   }
 
-  private getFilesFields(objectMetadataId: string): FlatFieldMetadata[] {
+  private readFiles(
+    record: Record<string, unknown> | null | undefined,
+    filesField: OrmFlatFieldMetadata,
+  ): FileItem[] {
+    return (readFilesValue({ record, field: filesField }) ?? []) as FileItem[];
+  }
+
+  private isPayloadTouchingFilesFields(
+    updatePayload: Record<string, unknown>,
+    filesFields: OrmFlatFieldMetadata[],
+  ): boolean {
+    return filesFields.some((filesField) =>
+      isDefined(readFilesValue({ record: updatePayload, field: filesField })),
+    );
+  }
+
+  private getFilesFields(objectMetadataId: string): OrmFlatFieldMetadata[] {
     const objectMetadata = findFlatEntityByIdInFlatEntityMaps({
       flatEntityId: objectMetadataId,
       flatEntityMaps: this.internalContext.flatObjectMetadataMaps,
@@ -650,8 +727,6 @@ export class FilesFieldSync {
       this.internalContext.flatFieldMetadataMaps,
     );
 
-    return objectFields.filter(
-      (field) => field.type === FieldMetadataType.FILES,
-    );
+    return objectFields.filter(isFieldHoldingFiles);
   }
 }

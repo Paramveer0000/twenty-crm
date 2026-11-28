@@ -27,6 +27,7 @@ export const computeRecordTableWidgetViewLoadContentSignature = (
       logicalOperator: group.logicalOperator,
       parentViewFilterGroupId: group.parentViewFilterGroupId,
     })),
+    anyFieldFilterValue: view.anyFieldFilterValue,
     sorts: view.viewSorts.map((sort) => ({
       id: sort.id,
       fieldMetadataId: sort.fieldMetadataId,
@@ -42,6 +43,7 @@ export const computeRecordTableWidgetViewLoadContentSignature = (
       calendarLayout: view.calendarLayout,
       calendarFieldMetadataId: view.calendarFieldMetadataId,
       calendarEndFieldMetadataId: view.calendarEndFieldMetadataId,
+      listPinnedFieldMetadataId: view.listPinnedFieldMetadataId,
     },
     groups: [...(view.viewGroups ?? [])]
       .sort((groupA, groupB) => groupA.position - groupB.position)

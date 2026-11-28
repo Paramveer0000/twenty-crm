@@ -1,10 +1,14 @@
 import { Injectable } from '@nestjs/common';
 
 import {
+  ALL_METADATA_NAME,
   AllMetadataName,
   WorkspaceMigrationV2ExceptionCode,
 } from 'twenty-shared/metadata';
+import { isDefined } from 'twenty-shared/utils';
 
+import { type WorkspaceAuthContext } from 'src/engine/core-modules/auth/types/workspace-auth-context.type';
+import { ApplicationService } from 'src/engine/core-modules/application/application.service';
 import { LoggerService } from 'src/engine/core-modules/logger/logger.service';
 import { WORKSPACE_MIGRATION_ACTION_COUNT_BUCKET_BOUNDARIES } from 'src/engine/core-modules/metrics/constants/workspace-migration-action-count-bucket-boundaries.constant';
 import { WORKSPACE_MIGRATION_DURATION_MS_BUCKET_BOUNDARIES } from 'src/engine/core-modules/metrics/constants/workspace-migration-duration-ms-bucket-boundaries.constant';
@@ -16,6 +20,7 @@ import { AllFlatEntityOperationByMetadataName } from 'src/engine/metadata-module
 import { getFlatEntityMapsExceptionContext } from 'src/engine/metadata-modules/flat-entity/utils/get-flat-entity-maps-exception-context.util';
 import { transpileFlatEntityOperationArrayToRecord } from 'src/engine/metadata-modules/flat-entity/utils/transpile-flat-entity-operation-array-to-record.util';
 import { MetadataSideEffectEngineService } from 'src/engine/metadata-modules/metadata-side-effect/services/metadata-side-effect-engine.service';
+import { WorkspaceCacheService } from 'src/engine/workspace-cache/services/workspace-cache.service';
 import { MetadataEventEmitter } from 'src/engine/subscriptions/metadata-event/metadata-event-emitter';
 import { WorkspaceMigrationV2Exception } from 'src/engine/workspace-manager/workspace-migration.exception';
 import {
@@ -32,6 +37,7 @@ import {
   WorkspaceMigrationOrchestratorFailedResult,
   WorkspaceMigrationOrchestratorSuccessfulResult,
 } from 'src/engine/workspace-manager/workspace-migration/types/workspace-migration-orchestrator.type';
+import { type WorkspaceMigrationBuilderOptions } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/workspace-migration-builder-options.type';
 import { WorkspaceMigrationRunnerService } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-runner/services/workspace-migration-runner.service';
 
 type ValidateBuildAndRunWorkspaceMigrationFromMatriceArgs = {
@@ -39,7 +45,9 @@ type ValidateBuildAndRunWorkspaceMigrationFromMatriceArgs = {
   allFlatEntityOperationByMetadataName: AllFlatEntityOperationByMetadataName;
   isSystemBuild?: boolean;
   applicationUniversalIdentifier: string;
+  authContext?: WorkspaceAuthContext;
   dryRun?: boolean;
+  shouldDeferActions?: boolean;
 };
 
 type ValidateBuildAndRunWorkspaceMigrationFromRecordArgs = {
@@ -47,7 +55,12 @@ type ValidateBuildAndRunWorkspaceMigrationFromRecordArgs = {
   allFlatEntityOperationRecordByMetadataName: AllFlatEntityOperationRecordByMetadataName;
   isSystemBuild?: boolean;
   applicationUniversalIdentifier: string;
+  applicationDefaultRoleUniversalIdentifier?: string;
+  isMarketplaceApplication?: boolean;
+  idByUniversalIdentifierByMetadataName?: IdByUniversalIdentifierByMetadataName;
+  authContext?: WorkspaceAuthContext;
   dryRun?: boolean;
+  shouldDeferActions?: boolean;
 };
 
 type ValidateBuildAndRunWorkspaceMigrationFromRecordInternalArgs =
@@ -62,7 +75,12 @@ type ComputeAndRunWorkspaceMigrationFromResolvedOperationsArgs = {
   allFlatEntityOperationRecordByMetadataName: AllFlatEntityOperationRecordByMetadataName;
   isSystemBuild: boolean;
   applicationUniversalIdentifier: string;
+  applicationDefaultRoleUniversalIdentifier?: string;
+  isMarketplaceApplication?: boolean;
+  providedIdByUniversalIdentifierByMetadataName?: IdByUniversalIdentifierByMetadataName;
+  authContext?: WorkspaceAuthContext;
   dryRun?: boolean;
+  shouldDeferActions?: boolean;
 } & FlatEntityMapsBundle;
 
 @Injectable()
@@ -77,6 +95,8 @@ export class WorkspaceMigrationValidateBuildAndRunService {
     private readonly metadataSideEffectEngineService: MetadataSideEffectEngineService,
     private readonly metricsService: MetricsService,
     private readonly logger: LoggerService,
+    private readonly applicationService: ApplicationService,
+    private readonly workspaceCacheService: WorkspaceCacheService,
     twentyConfigService: TwentyConfigService,
   ) {
     const logLevels = twentyConfigService.get('LOG_LEVELS');
@@ -85,9 +105,11 @@ export class WorkspaceMigrationValidateBuildAndRunService {
   }
 
   public async validateBuildAndRunWorkspaceMigrationFromTo(
-    args: WorkspaceMigrationOrchestratorBuildArgs & {
+    args: Omit<WorkspaceMigrationOrchestratorBuildArgs, 'buildOptions'> & {
+      buildOptions: WorkspaceMigrationBuilderOptions;
       idByUniversalIdentifierByMetadataName?: IdByUniversalIdentifierByMetadataName;
       dryRun?: boolean;
+      shouldDeferActions?: boolean;
     },
   ): Promise<
     | WorkspaceMigrationOrchestratorFailedResult
@@ -95,13 +117,35 @@ export class WorkspaceMigrationValidateBuildAndRunService {
         hasSchemaMetadataChanged: boolean;
       })
   > {
-    const { idByUniversalIdentifierByMetadataName, dryRun, ...buildArgs } =
-      args;
+    const {
+      idByUniversalIdentifierByMetadataName,
+      dryRun,
+      shouldDeferActions,
+      ...buildArgs
+    } = args;
+
+    const { workspaceCustomFlatApplication } =
+      await this.applicationService.findWorkspaceTwentyStandardAndCustomApplicationOrThrow(
+        { workspaceId: buildArgs.workspaceId },
+      );
+
+    const { flatApplicationMaps } =
+      await this.workspaceCacheService.getOrRecompute(buildArgs.workspaceId, [
+        'flatApplicationMaps',
+      ]);
 
     const buildStart = performance.now();
     const validateAndBuildResult =
       await this.workspaceMigrationBuildOrchestratorService
-        .buildWorkspaceMigration(buildArgs)
+        .buildWorkspaceMigration({
+          ...buildArgs,
+          buildOptions: {
+            ...buildArgs.buildOptions,
+            workspaceCustomApplicationUniversalIdentifier:
+              workspaceCustomFlatApplication.universalIdentifier,
+            flatApplicationMaps,
+          },
+        })
         .catch((error) => {
           this.metricsService.recordHistogram({
             key: MetricsKeys.WorkspaceMigrationBuildDurationMs,
@@ -186,6 +230,7 @@ export class WorkspaceMigrationValidateBuildAndRunService {
       await this.workspaceMigrationRunnerService.run({
         workspaceId: args.workspaceId,
         workspaceMigration,
+        shouldDeferActions,
       });
     const runMs = performance.now() - runStart;
 
@@ -211,7 +256,9 @@ export class WorkspaceMigrationValidateBuildAndRunService {
     workspaceId,
     isSystemBuild = false,
     applicationUniversalIdentifier,
+    authContext,
     dryRun,
+    shouldDeferActions,
   }: ValidateBuildAndRunWorkspaceMigrationFromMatriceArgs): Promise<
     | WorkspaceMigrationOrchestratorFailedResult
     | (WorkspaceMigrationOrchestratorSuccessfulResult & {
@@ -226,7 +273,9 @@ export class WorkspaceMigrationValidateBuildAndRunService {
       workspaceId,
       isSystemBuild,
       applicationUniversalIdentifier,
+      authContext,
       dryRun,
+      shouldDeferActions,
     });
   }
 
@@ -236,6 +285,7 @@ export class WorkspaceMigrationValidateBuildAndRunService {
     | WorkspaceMigrationOrchestratorFailedResult
     | (WorkspaceMigrationOrchestratorSuccessfulResult & {
         hasSchemaMetadataChanged: boolean;
+        cascadeDeletionParentByUniversalIdentifier: Record<string, string>;
       })
   > {
     return await this.validateBuildAndRunWorkspaceMigrationFromRecordInternal({
@@ -256,7 +306,9 @@ export class WorkspaceMigrationValidateBuildAndRunService {
     workspaceId,
     isSystemBuild = false,
     applicationUniversalIdentifier,
+    authContext,
     dryRun,
+    shouldDeferActions,
   }: ValidateBuildAndRunWorkspaceMigrationFromMatriceArgs): Promise<
     | WorkspaceMigrationOrchestratorFailedResult
     | (WorkspaceMigrationOrchestratorSuccessfulResult & {
@@ -271,7 +323,9 @@ export class WorkspaceMigrationValidateBuildAndRunService {
       workspaceId,
       isSystemBuild,
       applicationUniversalIdentifier,
+      authContext,
       dryRun,
+      shouldDeferActions,
       skipSideEffectExpandEngine: true,
     });
   }
@@ -281,12 +335,18 @@ export class WorkspaceMigrationValidateBuildAndRunService {
     workspaceId,
     isSystemBuild = false,
     applicationUniversalIdentifier,
+    applicationDefaultRoleUniversalIdentifier,
+    isMarketplaceApplication,
+    idByUniversalIdentifierByMetadataName,
+    authContext,
     dryRun,
+    shouldDeferActions,
     skipSideEffectExpandEngine,
   }: ValidateBuildAndRunWorkspaceMigrationFromRecordInternalArgs): Promise<
     | WorkspaceMigrationOrchestratorFailedResult
     | (WorkspaceMigrationOrchestratorSuccessfulResult & {
         hasSchemaMetadataChanged: boolean;
+        cascadeDeletionParentByUniversalIdentifier: Record<string, string>;
       })
   > {
     const callerMetadataNames = Object.keys(
@@ -307,6 +367,7 @@ export class WorkspaceMigrationValidateBuildAndRunService {
 
     let resolvedFlatEntityOperationRecordByMetadataName =
       allFlatEntityOperationRecordByMetadataName;
+    let cascadeDeletionParentByUniversalIdentifier: Record<string, string> = {};
 
     if (!skipSideEffectExpandEngine) {
       const sideEffectExpansionResult =
@@ -324,19 +385,34 @@ export class WorkspaceMigrationValidateBuildAndRunService {
 
       resolvedFlatEntityOperationRecordByMetadataName =
         sideEffectExpansionResult.allFlatEntityOperationRecordByMetadataName;
+      cascadeDeletionParentByUniversalIdentifier =
+        sideEffectExpansionResult.cascadeDeletionParentByUniversalIdentifier;
     }
 
-    return await this.computeAndRunWorkspaceMigrationFromResolvedOperations({
-      allFlatEntityOperationRecordByMetadataName:
-        resolvedFlatEntityOperationRecordByMetadataName,
-      workspaceId,
-      isSystemBuild,
-      applicationUniversalIdentifier,
-      dryRun,
-      flatApplicationMaps,
-      allRelatedFlatEntityMaps,
-      allMetadataNameCacheToCompute,
-    });
+    const result =
+      await this.computeAndRunWorkspaceMigrationFromResolvedOperations({
+        allFlatEntityOperationRecordByMetadataName:
+          resolvedFlatEntityOperationRecordByMetadataName,
+        workspaceId,
+        isSystemBuild,
+        applicationUniversalIdentifier,
+        applicationDefaultRoleUniversalIdentifier,
+        isMarketplaceApplication,
+        providedIdByUniversalIdentifierByMetadataName:
+          idByUniversalIdentifierByMetadataName,
+        authContext,
+        dryRun,
+        shouldDeferActions,
+        flatApplicationMaps,
+        allRelatedFlatEntityMaps,
+        allMetadataNameCacheToCompute,
+      });
+
+    if (result.status === 'fail') {
+      return result;
+    }
+
+    return { ...result, cascadeDeletionParentByUniversalIdentifier };
   }
 
   private async computeAndRunWorkspaceMigrationFromResolvedOperations({
@@ -344,7 +420,12 @@ export class WorkspaceMigrationValidateBuildAndRunService {
     workspaceId,
     isSystemBuild,
     applicationUniversalIdentifier,
+    applicationDefaultRoleUniversalIdentifier,
+    isMarketplaceApplication,
+    providedIdByUniversalIdentifierByMetadataName,
+    authContext,
     dryRun,
+    shouldDeferActions,
     flatApplicationMaps,
     allRelatedFlatEntityMaps,
     allMetadataNameCacheToCompute,
@@ -371,18 +452,38 @@ export class WorkspaceMigrationValidateBuildAndRunService {
         },
       );
 
+    const mergedIdByUniversalIdentifierByMetadataName: IdByUniversalIdentifierByMetadataName =
+      { ...idByUniversalIdentifierByMetadataName };
+
+    for (const metadataName of Object.values(ALL_METADATA_NAME)) {
+      const providedIdByUniversalIdentifier =
+        providedIdByUniversalIdentifierByMetadataName?.[metadataName];
+
+      if (isDefined(providedIdByUniversalIdentifier)) {
+        mergedIdByUniversalIdentifierByMetadataName[metadataName] = {
+          ...providedIdByUniversalIdentifier,
+          ...idByUniversalIdentifierByMetadataName[metadataName],
+        };
+      }
+    }
+
     return await this.validateBuildAndRunWorkspaceMigrationFromTo({
       buildOptions: {
         isSystemBuild,
         inferDeletionFromMissingEntities,
         applicationUniversalIdentifier,
+        applicationDefaultRoleUniversalIdentifier,
+        isMarketplaceApplication,
+        authContext,
       },
       fromToAllFlatEntityMaps,
       workspaceId,
       dependencyAllFlatEntityMaps,
       additionalCacheDataMaps,
-      idByUniversalIdentifierByMetadataName,
+      idByUniversalIdentifierByMetadataName:
+        mergedIdByUniversalIdentifierByMetadataName,
       dryRun,
+      shouldDeferActions,
     });
   }
 }

@@ -1,7 +1,8 @@
+import { Button } from 'twenty-ui/primitives/input';
 import { css, cx } from '@linaria/core';
 import { type MouseEventHandler, type ReactNode } from 'react';
 import { Link, type LinkProps } from 'react-router-dom';
-import { themeCssVariables } from 'twenty-ui/theme-constants';
+import { themeCssVariables } from 'twenty-ui/theme';
 
 type SettingsTextLinkVariant = 'primary' | 'secondary';
 
@@ -15,13 +16,21 @@ type SettingsTextLinkCommonProps = {
 type SettingsTextLinkProps =
   | (SettingsTextLinkCommonProps & {
       disabled?: boolean;
+      href?: undefined;
       onClick?: MouseEventHandler<HTMLButtonElement>;
       to?: undefined;
     })
   | (SettingsTextLinkCommonProps & {
       disabled?: never;
+      href?: undefined;
       onClick?: MouseEventHandler<HTMLAnchorElement>;
       to: LinkProps['to'];
+    })
+  | (SettingsTextLinkCommonProps & {
+      disabled?: never;
+      href: string;
+      onClick?: MouseEventHandler<HTMLAnchorElement>;
+      to?: undefined;
     });
 
 const settingsTextLinkBaseClassName = css`
@@ -91,15 +100,32 @@ export const SettingsTextLink = ({
     );
   }
 
+  if (props.href !== undefined) {
+    return (
+      <a
+        className={textLinkClassName}
+        href={props.href}
+        onClick={props.onClick}
+        rel="noopener noreferrer"
+        target="_blank"
+        title={title}
+      >
+        {children}
+      </a>
+    );
+  }
+
   return (
-    <button
-      className={textLinkClassName}
+    <Button
+      variant="link"
+      size="sm"
+      className={className}
       disabled={props.disabled ?? false}
       onClick={props.onClick}
       title={title}
       type="button"
     >
       {children}
-    </button>
+    </Button>
   );
 };

@@ -1,67 +1,172 @@
-import { CallRecordingTranscriptEntryList } from '@/page-layout/widgets/call-recording-transcript/components/CallRecordingTranscriptEntryList';
-import { type CalendarEventCallRecordingTranscriptWidgetState } from '@/page-layout/widgets/call-recording-transcript/types/CalendarEventCallRecordingTranscriptWidgetState';
-import { getCallRecordingTranscriptStateMessage } from '@/page-layout/widgets/call-recording-transcript/utils/getCallRecordingTranscriptStateMessage';
+import { CallRecordingAudioPlayer } from '@/page-layout/widgets/call-recording-transcript/components/CallRecordingAudioPlayer';
+import { type CallRecordingPlaybackMedia } from '@/page-layout/widgets/call-recording/types/CallRecordingPlaybackMedia';
+import { CallRecordingStatusDisplay } from '@/page-layout/widgets/call-recording/components/CallRecordingStatusDisplay';
+import { CallRecordingWidgetEmptyStateDisplay } from '@/page-layout/widgets/call-recording/components/CallRecordingWidgetEmptyStateDisplay';
+import { CallRecordingWidgetForbiddenDisplay } from '@/page-layout/widgets/call-recording/components/CallRecordingWidgetForbiddenDisplay';
+import { type WidgetCallRecordingCandidate } from '@/page-layout/widgets/call-recording/types/WidgetCallRecordingCandidate';
+import { CallRecordingTranscriptContent } from '@/page-layout/widgets/call-recording-transcript/components/CallRecordingTranscriptContent';
+import { CallRecordingVideoPlayer } from '@/page-layout/widgets/call-recording-transcript/components/CallRecordingVideoPlayer';
+import { CallRecordingTranscriptPlaybackEffect } from '@/page-layout/widgets/call-recording-transcript/components/CallRecordingTranscriptPlaybackEffect';
+import { INITIAL_CALL_RECORDING_TRANSCRIPT_PLAYBACK_POSITION } from '@/page-layout/widgets/call-recording-transcript/constants/InitialCallRecordingTranscriptPlaybackPosition';
 import { PageLayoutWidgetErrorDisplay } from '@/page-layout/widgets/components/PageLayoutWidgetErrorDisplay';
-import { PageLayoutWidgetForbiddenDisplay } from '@/page-layout/widgets/components/PageLayoutWidgetForbiddenDisplay';
-import { PageLayoutWidgetMessageDisplay } from '@/page-layout/widgets/components/PageLayoutWidgetMessageDisplay';
 import { WidgetSkeletonLoader } from '@/page-layout/widgets/components/WidgetSkeletonLoader';
 import { useCurrentWidget } from '@/page-layout/widgets/hooks/useCurrentWidget';
+import { type WidgetAccessDenialInfo } from '@/page-layout/widgets/types/WidgetAccessDenialInfo';
 import { styled } from '@linaria/react';
-import { IconFileText } from 'twenty-ui/icon';
+import { useState } from 'react';
+import { type CallRecordingParsedTranscriptEntry } from 'twenty-shared/types';
+import { isDefined, isNonEmptyArray } from 'twenty-shared/utils';
+import { themeCssVariables } from 'twenty-ui/theme';
+import { useLingui } from '@lingui/react/macro';
 
-const StyledForbiddenContainer = styled.div`
-  align-items: center;
+const StyledRecordingLayout = styled.div<{ hasTranscriptEntries: boolean }>`
+  display: ${({ hasTranscriptEntries }) =>
+    hasTranscriptEntries ? 'grid' : 'flex'};
+  flex: ${({ hasTranscriptEntries }) => (hasTranscriptEntries ? '1' : 'none')};
+  flex-direction: column;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: ${({ hasTranscriptEntries }) =>
+    hasTranscriptEntries ? '0' : '100%'};
+`;
+
+const StyledStatusBelowMedia = styled.div`
   display: flex;
+  flex: 1;
+  flex-direction: column;
   justify-content: center;
+  padding: ${themeCssVariables.spacing[6]} 0;
 `;
 
 type CallRecordingTranscriptBodyProps = {
-  callRecordingTranscriptState: CalendarEventCallRecordingTranscriptWidgetState;
+  callRecording: WidgetCallRecordingCandidate | undefined;
+  transcriptEntries: CallRecordingParsedTranscriptEntry[] | undefined;
+  playbackMedia: CallRecordingPlaybackMedia | undefined;
+  loading: boolean;
+  error: Error | undefined;
+  restriction: WidgetAccessDenialInfo | undefined;
+  refetchCallRecording: () => Promise<void>;
 };
 
 export const CallRecordingTranscriptBody = ({
-  callRecordingTranscriptState,
+  callRecording,
+  transcriptEntries,
+  playbackMedia,
+  loading,
+  error,
+  restriction,
+  refetchCallRecording,
 }: CallRecordingTranscriptBodyProps) => {
+  const { t } = useLingui();
   const widget = useCurrentWidget();
+  const [mediaElement, setMediaElement] = useState<HTMLMediaElement | null>(
+    null,
+  );
 
-  if (callRecordingTranscriptState.state === 'LOADING') {
+  const [entryPlaybackPosition, setEntryPlaybackPosition] = useState(
+    INITIAL_CALL_RECORDING_TRANSCRIPT_PLAYBACK_POSITION,
+  );
+
+  const [pinnedPlaybackMedia, setPinnedPlaybackMedia] = useState(playbackMedia);
+
+  const isPinnedPlaybackMediaCurrent =
+    pinnedPlaybackMedia?.fileId === playbackMedia?.fileId &&
+    pinnedPlaybackMedia?.kind === playbackMedia?.kind;
+
+  if (!isPinnedPlaybackMediaCurrent) {
+    setPinnedPlaybackMedia(playbackMedia);
+  }
+
+  const displayedPlaybackMedia = isPinnedPlaybackMediaCurrent
+    ? pinnedPlaybackMedia
+    : playbackMedia;
+
+  const handleRetry = async () => {
+    await refetchCallRecording();
+    setPinnedPlaybackMedia(undefined);
+  };
+
+  if (isDefined(restriction)) {
+    return <CallRecordingWidgetForbiddenDisplay restriction={restriction} />;
+  }
+
+  if (loading) {
     return <WidgetSkeletonLoader />;
   }
 
-  if (callRecordingTranscriptState.state === 'READY') {
+  if (isDefined(error)) {
+    return <PageLayoutWidgetErrorDisplay widgetId={widget.id} error={error} />;
+  }
+
+  if (!isDefined(callRecording)) {
     return (
-      <CallRecordingTranscriptEntryList
-        entries={callRecordingTranscriptState.entries}
+      <CallRecordingWidgetEmptyStateDisplay
+        animatedPlaceholderType="noCallRecording"
+        title={t`No Transcript`}
+        subTitle={t`No transcript is available for this calendar event yet.`}
       />
     );
   }
 
-  if (callRecordingTranscriptState.state === 'QUERY_ERROR') {
+  if (!isDefined(displayedPlaybackMedia)) {
     return (
-      <PageLayoutWidgetErrorDisplay
-        widgetId={widget.id}
-        error={callRecordingTranscriptState.error}
+      <CallRecordingTranscriptContent
+        callRecording={callRecording}
+        transcriptEntries={transcriptEntries}
       />
     );
   }
 
-  if (callRecordingTranscriptState.state === 'FORBIDDEN') {
-    return (
-      <StyledForbiddenContainer>
-        <PageLayoutWidgetForbiddenDisplay
-          widgetId={widget.id}
-          restriction={callRecordingTranscriptState.restriction}
-        />
-      </StyledForbiddenContainer>
+  const mediaPlayer =
+    displayedPlaybackMedia.kind === 'video' ? (
+      <CallRecordingVideoPlayer
+        key={displayedPlaybackMedia.fileId}
+        ref={setMediaElement}
+        src={displayedPlaybackMedia.url}
+        onRetry={handleRetry}
+      />
+    ) : (
+      <CallRecordingAudioPlayer
+        key={displayedPlaybackMedia.fileId}
+        ref={setMediaElement}
+        src={displayedPlaybackMedia.url}
+        onRetry={handleRetry}
+      />
     );
-  }
+
+  const hasTranscriptEntries = isNonEmptyArray(transcriptEntries);
+
+  const playback = isDefined(mediaElement)
+    ? {
+        position: entryPlaybackPosition,
+        mediaElement,
+        onSeek: (startSeconds: number) => {
+          mediaElement.currentTime = startSeconds;
+        },
+      }
+    : undefined;
 
   return (
-    <PageLayoutWidgetMessageDisplay
-      Icon={IconFileText}
-      message={getCallRecordingTranscriptStateMessage(
-        callRecordingTranscriptState.state,
+    <StyledRecordingLayout hasTranscriptEntries={hasTranscriptEntries}>
+      <CallRecordingTranscriptPlaybackEffect
+        mediaElement={mediaElement}
+        timedItems={transcriptEntries}
+        onPlaybackPositionChange={setEntryPlaybackPosition}
+      />
+      {mediaPlayer}
+      {hasTranscriptEntries ? (
+        <CallRecordingTranscriptContent
+          callRecording={callRecording}
+          transcriptEntries={transcriptEntries}
+          playback={playback}
+        />
+      ) : (
+        <StyledStatusBelowMedia>
+          <CallRecordingStatusDisplay
+            callRecording={callRecording}
+            artifactType="transcript"
+          />
+        </StyledStatusBelowMedia>
       )}
-    />
+    </StyledRecordingLayout>
   );
 };

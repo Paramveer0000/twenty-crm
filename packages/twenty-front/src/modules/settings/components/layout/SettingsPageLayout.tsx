@@ -1,14 +1,21 @@
+import { StandalonePageCommandMenu } from '@/command-menu-item/components/StandalonePageCommandMenu';
 import { SettingsEditableTitle } from '@/settings/components/SettingsEditableTitle';
 import { SettingsSecondaryBar } from '@/settings/components/layout/SettingsSecondaryBar';
+import { SidePanelPageTitleSyncEffect } from '@/side-panel/components/SidePanelPageTitleSyncEffect';
+import { useWorkspaceSurface } from '@/ui/layout/hooks/useWorkspaceSurface';
 import { PageCardHeader } from '@/ui/layout/page/components/PageCardHeader';
 import { PageCardLayout } from '@/ui/layout/page/components/PageCardLayout';
-import { type BreadcrumbProps } from '@/ui/navigation/bread-crumb/components/Breadcrumb';
+import { type BreadcrumbProps } from '@/ui/navigation/bread-crumb/types/BreadcrumbProps';
+import { useIsFeatureEnabled } from '@/workspace/hooks/useIsFeatureEnabled';
 import { useId, type JSX, type ReactNode } from 'react';
+import { ContextStorePageType } from 'twenty-shared/types';
 import { isDefined } from 'twenty-shared/utils';
+import { FeatureFlagKey } from '~/generated-metadata/graphql';
 
 type SettingsPageLayoutProps = {
   links: BreadcrumbProps['links'];
   title?: ReactNode;
+  pageTitle?: string;
   icon?: ReactNode;
   actionButton?: ReactNode;
   secondaryBar?: ReactNode;
@@ -20,6 +27,7 @@ type SettingsPageLayoutProps = {
 export const SettingsPageLayout = ({
   links,
   title,
+  pageTitle,
   icon,
   actionButton,
   secondaryBar,
@@ -28,6 +36,19 @@ export const SettingsPageLayout = ({
   titleColor,
 }: SettingsPageLayoutProps) => {
   const titleInstanceId = useId();
+  const isCustomizableSidebarEnabled = useIsFeatureEnabled(
+    FeatureFlagKey.IS_CUSTOMIZABLE_SIDEBAR_ENABLED,
+  );
+  const workspaceSurface = useWorkspaceSurface();
+  const shouldShowHeaderCommands =
+    isCustomizableSidebarEnabled && workspaceSurface.type === 'main';
+
+  const sidePanelPageTitle =
+    pageTitle ??
+    (typeof title === 'string'
+      ? title
+      : links.findLast(({ children }) => typeof children === 'string')
+          ?.children);
 
   const formattedTitle =
     typeof title === 'string' ? (
@@ -42,25 +63,46 @@ export const SettingsPageLayout = ({
     );
 
   return (
-    <PageCardLayout
-      header={
-        <PageCardHeader
-          links={links}
-          title={formattedTitle}
-          icon={icon}
-          tag={tag}
-          actionButton={actionButton}
-          centerTitle
-          titleColor={titleColor}
-        />
-      }
-      secondaryBar={
-        isDefined(secondaryBar) ? (
-          <SettingsSecondaryBar>{secondaryBar}</SettingsSecondaryBar>
-        ) : undefined
-      }
-    >
-      {children}
-    </PageCardLayout>
+    <>
+      <SidePanelPageTitleSyncEffect
+        pageTitle={
+          typeof sidePanelPageTitle === 'string'
+            ? sidePanelPageTitle
+            : undefined
+        }
+      />
+      <PageCardLayout
+        header={
+          <PageCardHeader
+            links={links}
+            title={formattedTitle}
+            icon={icon}
+            tag={tag}
+            actionButton={
+              shouldShowHeaderCommands ? (
+                <>
+                  {actionButton}
+                  <StandalonePageCommandMenu
+                    pageType={ContextStorePageType.Settings}
+                    isEditable={false}
+                  />
+                </>
+              ) : (
+                actionButton
+              )
+            }
+            centerTitle
+            titleColor={titleColor}
+          />
+        }
+        secondaryBar={
+          isDefined(secondaryBar) ? (
+            <SettingsSecondaryBar>{secondaryBar}</SettingsSecondaryBar>
+          ) : undefined
+        }
+      >
+        {children}
+      </PageCardLayout>
+    </>
   );
 };

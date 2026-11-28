@@ -1,9 +1,13 @@
 import { Inject } from '@nestjs/common';
 
+import { msg } from '@lingui/core/macro';
+import {
+  isValidUniversalIdentifier,
+  MINIMUM_UNIVERSAL_IDENTIFIER_UUID_VERSION,
+} from 'twenty-shared/application';
 import { type AllMetadataName } from 'twenty-shared/metadata';
 import { type FromTo } from 'twenty-shared/types';
 import { isDefined } from 'twenty-shared/utils';
-import { validate as uuidValidate, version as uuidVersion } from 'uuid';
 
 import { LoggerService } from 'src/engine/core-modules/logger/logger.service';
 import { WORKSPACE_MIGRATION_DURATION_MS_BUCKET_BOUNDARIES } from 'src/engine/core-modules/metrics/constants/workspace-migration-duration-ms-bucket-boundaries.constant';
@@ -18,6 +22,8 @@ import { MetadataUniversalFlatEntity } from 'src/engine/metadata-modules/flat-en
 import { findFlatEntityByUniversalIdentifierOrThrow } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-universal-identifier-or-throw.util';
 import { findFlatEntityByUniversalIdentifier } from 'src/engine/metadata-modules/flat-entity/utils/find-flat-entity-by-universal-identifier.util';
 import { getMetadataFlatEntityMapsKey } from 'src/engine/metadata-modules/flat-entity/utils/get-metadata-flat-entity-maps-key.util';
+import { assignPrivatableEntityCreatorOnCreate } from 'src/engine/permissions/metadata-permissions/utils/assign-privatable-entity-creator-on-create.util';
+import { getPrivatableEntityPrivacyValidationErrors } from 'src/engine/permissions/metadata-permissions/utils/get-privatable-entity-privacy-validation-errors.util';
 import { WorkspaceMigrationBuilderAdditionalCacheDataMaps } from 'src/engine/workspace-manager/workspace-migration/types/workspace-migration-builder-additional-cache-data-maps.type';
 import { AllUniversalFlatEntityMaps } from 'src/engine/workspace-manager/workspace-migration/universal-flat-entity/types/all-universal-flat-entity-maps.type';
 import { MetadataUniversalFlatEntityMaps } from 'src/engine/workspace-manager/workspace-migration/universal-flat-entity/types/metadata-universal-flat-entity-maps.type';
@@ -37,14 +43,15 @@ import { topologicallySortUniversalFlatEntitiesForSelfReferentialFks } from 'src
 import { FlatEntityValidationError } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/builders/types/failed-flat-entity-validation.type';
 import { FailedFlatEntityValidateAndBuild } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/failed-flat-entity-validate-and-build.type';
 import { SuccessfulFlatEntityValidateAndBuild } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/successful-flat-entity-validate-and-build.type';
+import { type FlatEntityCreationValidationArgs } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/universal-flat-entity-creation-validation-args.type';
 import { FlatEntityUpdateValidationArgs } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/universal-flat-entity-update-validation-args.type';
 import { UniversalFlatEntityValidationArgs } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/universal-flat-entity-validation-args.type';
 import { UniversalFlatEntityValidationReturnType } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/universal-flat-entity-validation-result.type';
-import { AllUniversalWorkspaceMigrationAction } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/workspace-migration-action-common';
-import { type WorkspaceMigrationBuilderOptions } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/workspace-migration-builder-options.type';
+import { AllUniversalWorkspaceMigrationAction } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/workspace-migration-action-common.type';
+import { type WorkspaceMigrationValidationBuildOptions } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/workspace-migration-builder-options.type';
 
 export type ValidateAndBuildArgs<T extends AllMetadataName> = {
-  buildOptions: WorkspaceMigrationBuilderOptions;
+  buildOptions: WorkspaceMigrationValidationBuildOptions;
   dependencyOptimisticFlatEntityMaps: AllUniversalFlatEntityMaps;
   workspaceId: string;
   additionalCacheDataMaps: WorkspaceMigrationBuilderAdditionalCacheDataMaps;
@@ -219,6 +226,14 @@ export abstract class WorkspaceEntityMigrationBuilderService<
 
     const creationValidationStart = performance.now();
 
+    const finalFlatEntityMaps: MetadataUniversalFlatEntityMaps<T> = {
+      byUniversalIdentifier: {
+        ...optimisticFlatEntityMapsAndRelatedFlatEntityMaps[flatEntityMapsKey]
+          .byUniversalIdentifier,
+        ...toFlatEntityMaps.byUniversalIdentifier,
+      },
+    };
+
     const remainingFlatEntityMapsToCreate = structuredClone(
       createdFlatEntityMaps,
     );
@@ -236,11 +251,16 @@ export abstract class WorkspaceEntityMigrationBuilderService<
           flatEntityMaps: createdFlatEntityMaps,
         });
 
-      const universalFlatEntityToCreate =
-        resetUniversalFlatEntityForeignKeyAggregators({
+      const universalFlatEntityToCreate = assignPrivatableEntityCreatorOnCreate(
+        {
           metadataName: this.metadataName,
-          universalFlatEntity: rawUniversalflatEntityToCreate,
-        });
+          universalFlatEntity: resetUniversalFlatEntityForeignKeyAggregators({
+            metadataName: this.metadataName,
+            universalFlatEntity: rawUniversalflatEntityToCreate,
+          }),
+          authContext: buildOptions.authContext,
+        },
+      );
 
       const universalIdentifierToDelete =
         universalFlatEntityToCreate.universalIdentifier;
@@ -253,6 +273,7 @@ export abstract class WorkspaceEntityMigrationBuilderService<
       );
 
       const validationResult = await this.innerValidateFlatEntityCreation({
+        finalFlatEntityMaps,
         additionalCacheDataMaps,
         flatEntityToValidate: universalFlatEntityToCreate,
         workspaceId,
@@ -320,6 +341,7 @@ export abstract class WorkspaceEntityMigrationBuilderService<
       }
 
       const validationResult = await this.validateFlatEntityUpdate({
+        finalFlatEntityMaps,
         flatEntityUpdate: flatEntityUpdate.update,
         optimisticFlatEntityMapsAndRelatedFlatEntityMaps,
         workspaceId,
@@ -327,9 +349,44 @@ export abstract class WorkspaceEntityMigrationBuilderService<
         additionalCacheDataMaps,
         universalIdentifier: flatEntityToUpdateUniversalIdentifier,
       });
+      const fromFlatEntity =
+        fromFlatEntityMaps.byUniversalIdentifier[
+          flatEntityToUpdateUniversalIdentifier
+        ];
+      const centralizedUpdateErrors = [
+        ...this.validateNoNonUpdatablePropertyDivergence(
+          flatEntityUpdate.nonUpdatablePropertyDivergences,
+        ),
+        ...(isDefined(fromFlatEntity)
+          ? getPrivatableEntityPrivacyValidationErrors({
+              metadataName: this.metadataName,
+              fromUniversalFlatEntity: fromFlatEntity,
+              toUniversalFlatEntity: {
+                ...fromFlatEntity,
+                ...flatEntityUpdate.update,
+              },
+              authContext: buildOptions.authContext,
+            })
+          : []),
+      ];
 
       if (validationResult.status === 'fail') {
-        allValidationResult.push(validationResult);
+        allValidationResult.push({
+          ...validationResult,
+          errors: [...validationResult.errors, ...centralizedUpdateErrors],
+        });
+        continue;
+      }
+
+      if (centralizedUpdateErrors.length > 0) {
+        allValidationResult.push({
+          flatEntityMinimalInformation: {
+            universalIdentifier: flatEntityToUpdateUniversalIdentifier,
+          } as Partial<MetadataFlatEntity<T>>,
+          errors: centralizedUpdateErrors,
+          metadataName: this.metadataName,
+          type: 'update',
+        });
         continue;
       }
 
@@ -462,17 +519,24 @@ export abstract class WorkspaceEntityMigrationBuilderService<
     });
   }
 
+  private validateNoNonUpdatablePropertyDivergence(
+    nonUpdatablePropertyDivergences: string[],
+  ): FlatEntityValidationError[] {
+    return nonUpdatablePropertyDivergences.map((property) => ({
+      code: 'NON_UPDATABLE_PROPERTY_DIVERGENCE',
+      message: `${this.metadataName} property "${property}" cannot be updated`,
+      userFriendlyMessage: msg`Property ${property} cannot be updated`,
+    }));
+  }
+
   private validateUniversalIdentifier({
     flatEntityToValidate: { universalIdentifier },
   }: UniversalFlatEntityValidationArgs<T>): FlatEntityValidationError[] {
-    if (
-      !uuidValidate(universalIdentifier) ||
-      uuidVersion(universalIdentifier) < 4
-    ) {
+    if (!isValidUniversalIdentifier(universalIdentifier)) {
       return [
         {
           code: FlatEntityMapsExceptionCode.ENTITY_MALFORMED,
-          message: `Invalid universalIdentifier: "${universalIdentifier}" is not a valid UUID, uuid version should be greater than 4`,
+          message: `Invalid universalIdentifier: "${universalIdentifier}" is not a valid UUID, uuid version should be greater than ${MINIMUM_UNIVERSAL_IDENTIFIER_UUID_VERSION}`,
           value: universalIdentifier,
         },
       ];
@@ -518,7 +582,7 @@ export abstract class WorkspaceEntityMigrationBuilderService<
   }
 
   private async innerValidateFlatEntityCreation(
-    args: UniversalFlatEntityValidationArgs<T>,
+    args: FlatEntityCreationValidationArgs<T>,
   ): Promise<UniversalFlatEntityValidationReturnType<T, 'create'>> {
     const uuidValidationResult = this.validateUniversalIdentifier(args);
     const perTypeExistenceResult =
@@ -530,9 +594,16 @@ export abstract class WorkspaceEntityMigrationBuilderService<
           ],
       });
 
+    const privacyErrors = getPrivatableEntityPrivacyValidationErrors({
+      metadataName: this.metadataName,
+      toUniversalFlatEntity: args.flatEntityToValidate,
+      authContext: args.buildOptions.authContext,
+    });
+
     const centralizedErrors = [
       ...uuidValidationResult,
       ...perTypeExistenceResult,
+      ...privacyErrors,
     ];
 
     const result = await this.validateFlatEntityCreation(args);
@@ -560,7 +631,7 @@ export abstract class WorkspaceEntityMigrationBuilderService<
   }
 
   protected abstract validateFlatEntityCreation(
-    args: UniversalFlatEntityValidationArgs<T>,
+    args: FlatEntityCreationValidationArgs<T>,
   ):
     | UniversalFlatEntityValidationReturnType<T, 'create'>
     | Promise<UniversalFlatEntityValidationReturnType<T, 'create'>>;

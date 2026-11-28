@@ -2,8 +2,11 @@ import { Injectable } from '@nestjs/common';
 
 import { msg } from '@lingui/core/macro';
 import { ALL_METADATA_NAME } from 'twenty-shared/metadata';
-import { isFieldMetadataTypeWithDefaultValue } from 'twenty-shared/types';
-import { isDefined } from 'twenty-shared/utils';
+import {
+  FeatureFlagKey,
+  isFieldMetadataTypeWithDefaultValue,
+} from 'twenty-shared/types';
+import { isDefined, isMorphRelationHead } from 'twenty-shared/utils';
 
 import { FieldMetadataExceptionCode } from 'src/engine/metadata-modules/field-metadata/field-metadata.exception';
 import { createEmptyFlatEntityMaps } from 'src/engine/metadata-modules/flat-entity/constant/create-empty-flat-entity-maps.constant';
@@ -13,13 +16,20 @@ import { FlatFieldMetadataTypeValidatorService } from 'src/engine/metadata-modul
 import { FlatFieldMetadataRelationPropertiesToCompare } from 'src/engine/metadata-modules/flat-field-metadata/types/flat-field-metadata-relation-properties-to-compare.type';
 import { isFlatFieldMetadataNameSyncedWithLabel } from 'src/engine/metadata-modules/flat-field-metadata/utils/is-flat-field-metadata-name-synced-with-label.util';
 import { isMorphOrRelationUniversalFlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/utils/is-morph-or-relation-flat-field-metadata.util';
+import { validateFlatFieldMetadataDisabledFieldPermissionActions } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-flat-field-metadata-disabled-field-permission-actions.util';
+import { validateFlatFieldMetadataFormula } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-flat-field-metadata-formula.util';
+import { validateCompositeFlatFieldMetadataColumnNamesAvailability } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-composite-flat-field-metadata-column-names-availability.util';
 import { validateFlatFieldMetadataNameAvailability } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-flat-field-metadata-name-availability.util';
+import { validateFlatFieldMetadataNameReadByFormulas } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-flat-field-metadata-name-read-by-formulas.util';
 import { validateFlatFieldMetadataName } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-flat-field-metadata-name.util';
+import { validateSearchableFlatFieldMetadata } from 'src/engine/metadata-modules/flat-field-metadata/validators/utils/validate-searchable-flat-field-metadata.util';
 import { UniversalFlatFieldMetadata } from 'src/engine/workspace-manager/workspace-migration/universal-flat-entity/types/universal-flat-field-metadata.type';
 import { FailedFlatEntityValidation } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/builders/types/failed-flat-entity-validation.type';
 import { getEmptyFlatEntityValidationError } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/builders/utils/get-flat-entity-validation-error.util';
 import { FlatEntityUpdateValidationArgs } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/universal-flat-entity-update-validation-args.type';
 import { UniversalFlatEntityValidationArgs } from 'src/engine/workspace-manager/workspace-migration/workspace-migration-builder/types/universal-flat-entity-validation-args.type';
+import { resolveEffectiveFlatEntityProperty } from 'src/engine/metadata-modules/overrides/utils/resolve-effective-flat-entity-property.util';
+import { readAuthoredOverrideEntry } from 'src/engine/metadata-modules/overrides/utils/read-authored-override-entry.util';
 
 @Injectable()
 export class FlatFieldMetadataValidatorService {
@@ -85,12 +95,35 @@ export class FlatFieldMetadataValidatorService {
       !buildOptions.isSystemBuild &&
       existingFlatFieldMetadataToUpdate.isSystem
     ) {
-      const disallowedProperties = Object.keys(flatEntityUpdate).filter(
+      const { overrides: updatedOverrides, ...columnUpdate } = flatEntityUpdate;
+
+      const disallowedColumnProperties = Object.keys(columnUpdate).filter(
         (property) =>
           !SYSTEM_FIELD_ALLOWED_UPDATE_PROPERTIES.includes(
             property as (typeof SYSTEM_FIELD_ALLOWED_UPDATE_PROPERTIES)[number],
           ),
       );
+
+      const callerEntry = isDefined(updatedOverrides)
+        ? readAuthoredOverrideEntry<Record<string, unknown>>({
+            metadataName: 'fieldMetadata',
+            overrides: updatedOverrides,
+            authorUniversalIdentifier:
+              buildOptions.applicationUniversalIdentifier,
+            workspaceCustomApplicationUniversalIdentifier:
+              buildOptions.applicationUniversalIdentifier,
+          })
+        : undefined;
+      const disallowedOverriddenProperties = Object.keys(
+        callerEntry ?? {},
+      ).filter((property) => property !== 'isActive');
+
+      const disallowedProperties = [
+        ...new Set([
+          ...disallowedColumnProperties,
+          ...disallowedOverriddenProperties,
+        ]),
+      ];
 
       if (disallowedProperties.length > 0) {
         validationResult.errors.push({
@@ -130,14 +163,29 @@ export class FlatFieldMetadataValidatorService {
     } else if (
       flatObjectMetadata.labelIdentifierFieldMetadataUniversalIdentifier ===
         flatFieldMetadataToValidate.universalIdentifier &&
-      isDefined(flatEntityUpdate.isActive) &&
-      flatFieldMetadataToValidate.isActive === false
+      (isDefined(flatEntityUpdate.isActive) ||
+        isDefined(flatEntityUpdate.overrides)) &&
+      resolveEffectiveFlatEntityProperty({
+        metadataName: 'fieldMetadata',
+        flatEntity: flatFieldMetadataToValidate,
+        property: 'isActive',
+      }) === false
     ) {
       validationResult.errors.push({
         code: FieldMetadataExceptionCode.LABEL_IDENTIFIER_FIELD_METADATA_ID_NOT_FOUND,
         message: 'Label identifier field metadata cannot be deactivated',
         userFriendlyMessage: msg`Label identifier field cannot be deactivated`,
       });
+    }
+
+    if (isDefined(flatEntityUpdate.isSearchable)) {
+      validationResult.errors.push(
+        ...validateSearchableFlatFieldMetadata({
+          flatFieldMetadataToValidate,
+          flatObjectMetadata,
+          flatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
+        }),
+      );
     }
 
     // Should be moved in relation field validator
@@ -160,7 +208,6 @@ export class FlatFieldMetadataValidatorService {
         });
       }
     }
-    ///
 
     if (isDefined(flatEntityUpdate.name)) {
       validationResult.errors.push(
@@ -173,6 +220,17 @@ export class FlatFieldMetadataValidatorService {
           universalFlatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
           universalFlatObjectMetadata: flatObjectMetadata,
           buildOptions,
+        }),
+        ...validateCompositeFlatFieldMetadataColumnNamesAvailability({
+          name: flatFieldMetadataToValidate.name,
+          type: flatFieldMetadataToValidate.type,
+          universalFlatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
+          universalFlatObjectMetadata: flatObjectMetadata,
+        }),
+        ...validateFlatFieldMetadataNameReadByFormulas({
+          universalIdentifier: flatFieldMetadataToValidate.universalIdentifier,
+          name: flatFieldMetadataToValidate.name,
+          universalFlatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
         }),
       );
     }
@@ -203,6 +261,22 @@ export class FlatFieldMetadataValidatorService {
       });
     }
 
+    validationResult.errors.push(
+      ...validateFlatFieldMetadataDisabledFieldPermissionActions(
+        flatFieldMetadataToValidate,
+      ),
+      ...validateFlatFieldMetadataFormula({
+        flatFieldMetadataToValidate,
+        universalFlatObjectMetadataMaps: flatObjectMetadataMaps,
+        universalFlatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
+        existingFormula: existingFlatFieldMetadataToUpdate.formula,
+        isFormulaFieldEnabled:
+          additionalCacheDataMaps.featureFlagsMap[
+            FeatureFlagKey.IS_FORMULA_FIELD_ENABLED
+          ] ?? false,
+      }),
+    );
+
     const fieldMetadataTypeValidationErrors =
       this.flatFieldMetadataTypeValidatorService.validateFlatFieldMetadataTypeSpecificities(
         {
@@ -227,6 +301,7 @@ export class FlatFieldMetadataValidatorService {
   }
 
   validateFlatFieldMetadataDeletion({
+    remainingFlatEntityMapsToValidate,
     flatEntityToValidate: { universalIdentifier },
     optimisticFlatEntityMapsAndRelatedFlatEntityMaps: {
       flatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
@@ -275,6 +350,34 @@ export class FlatFieldMetadataValidatorService {
     const parentObjectMetadataHasBeenDeleted = !isDefined(
       relatedFlatObjectMetadata,
     );
+
+    if (
+      !buildOptions.isSystemBuild &&
+      isDefined(relatedFlatObjectMetadata) &&
+      isMorphRelationHead(flatFieldMetadataToDelete)
+    ) {
+      const hasRemainingTargets =
+        relatedFlatObjectMetadata.fieldUniversalIdentifiers.some(
+          (fieldUniversalIdentifier) =>
+            fieldUniversalIdentifier !== universalIdentifier &&
+            optimisticFlatFieldMetadataMaps.byUniversalIdentifier[
+              fieldUniversalIdentifier
+            ]?.morphId === flatFieldMetadataToDelete.morphId &&
+            !isDefined(
+              remainingFlatEntityMapsToValidate.byUniversalIdentifier[
+                fieldUniversalIdentifier
+              ],
+            ),
+        );
+
+      if (hasRemainingTargets) {
+        validationResult.errors.push({
+          code: FieldMetadataExceptionCode.FIELD_MUTATION_NOT_ALLOWED,
+          message: 'Delete the morph field together with its targets',
+          userFriendlyMessage: msg`Delete the relation field together with its targets`,
+        });
+      }
+    }
 
     if (
       !buildOptions.isSystemBuild &&
@@ -373,7 +476,29 @@ export class FlatFieldMetadataValidatorService {
           universalFlatObjectMetadata: parentFlatObjectMetadata,
           buildOptions,
         }),
+        ...validateCompositeFlatFieldMetadataColumnNamesAvailability({
+          name: flatFieldMetadataToValidate.name,
+          type: flatFieldMetadataToValidate.type,
+          universalFlatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
+          universalFlatObjectMetadata: parentFlatObjectMetadata,
+        }),
       );
+
+      if (
+        flatFieldMetadataToValidate.isSearchable === true &&
+        !buildOptions.isSystemBuild &&
+        parentFlatObjectMetadata.labelIdentifierFieldMetadataUniversalIdentifier !==
+          flatFieldMetadataToValidate.universalIdentifier
+      ) {
+        validationResult.errors.push(
+          ...validateSearchableFlatFieldMetadata({
+            flatFieldMetadataToValidate,
+            flatObjectMetadata: parentFlatObjectMetadata,
+            flatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
+            remainingFlatFieldMetadataMaps: remainingFlatEntityMapsToValidate,
+          }),
+        );
+      }
     }
 
     if (
@@ -395,6 +520,20 @@ export class FlatFieldMetadataValidatorService {
       ...validateFlatFieldMetadataName({
         name: flatFieldMetadataToValidate.name,
         buildOptions,
+      }),
+      ...validateFlatFieldMetadataDisabledFieldPermissionActions(
+        flatFieldMetadataToValidate,
+      ),
+      ...validateFlatFieldMetadataFormula({
+        flatFieldMetadataToValidate,
+        universalFlatObjectMetadataMaps: flatObjectMetadataMaps,
+        universalFlatFieldMetadataMaps: optimisticFlatFieldMetadataMaps,
+        pendingUniversalFlatFieldMetadataMaps:
+          remainingFlatEntityMapsToValidate,
+        isFormulaFieldEnabled:
+          additionalCacheDataMaps.featureFlagsMap[
+            FeatureFlagKey.IS_FORMULA_FIELD_ENABLED
+          ] ?? false,
       }),
     );
 

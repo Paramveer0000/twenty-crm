@@ -3,10 +3,8 @@ import { cloneRecordTableWidgetViewSnapshot } from '@/page-layout/widgets/record
 import { ViewFilterOperand } from 'twenty-shared/types';
 import {
   ViewFilterGroupLogicalOperator,
-  ViewOpenRecordIn,
   ViewSortDirection,
   ViewType,
-  ViewVisibility,
 } from '~/generated-metadata/graphql';
 
 const SOURCE_VIEW_ID = 'source-view-id';
@@ -22,8 +20,7 @@ const sourceSnapshot: RecordTableWidgetViewSnapshot = {
     type: ViewType.TABLE_WIDGET,
     isCompact: false,
     position: 0,
-    openRecordIn: ViewOpenRecordIn.RECORD_PAGE,
-    visibility: ViewVisibility.WORKSPACE,
+    isPrivate: false,
     shouldHideEmptyGroups: false,
     isActive: true,
   },

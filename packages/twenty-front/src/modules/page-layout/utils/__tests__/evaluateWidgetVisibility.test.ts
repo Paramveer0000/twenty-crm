@@ -1,5 +1,6 @@
-import { type RulesLogic } from 'json-logic-js';
+import { type AdditionalOperation, type RulesLogic } from 'json-logic-js';
 
+import { EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT } from '@/conditional-availability/conditional-availability-user-context/constants/EmptyConditionalAvailabilityCurrentUserContext';
 import { evaluateWidgetVisibility } from '@/page-layout/utils/evaluateWidgetVisibility';
 
 describe('evaluateWidgetVisibility', () => {
@@ -10,6 +11,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'DESKTOP',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -31,6 +33,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'MOBILE',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -52,6 +55,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'DESKTOP',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -73,6 +77,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'DESKTOP',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -94,6 +99,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'MOBILE',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -118,6 +124,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'MOBILE',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -127,6 +134,7 @@ describe('evaluateWidgetVisibility', () => {
       context: {
         device: 'DESKTOP',
         selectedRecords: [],
+        ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
       },
     });
 
@@ -135,9 +143,9 @@ describe('evaluateWidgetVisibility', () => {
   });
 
   it('should throw error for invalid operator', () => {
-    const invalidConditionalDisplay = {
+    const invalidConditionalDisplay: RulesLogic<AdditionalOperation> = {
       invalidOperator: 'test',
-    } as unknown as RulesLogic;
+    };
 
     expect(() => {
       evaluateWidgetVisibility({
@@ -146,6 +154,7 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'DESKTOP',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
     }).toThrow();
@@ -159,6 +168,7 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'MOBILE',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
 
@@ -172,6 +182,7 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'DESKTOP',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
 
@@ -185,6 +196,7 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'DESKTOP',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
 
@@ -206,11 +218,10 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'DESKTOP',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
 
-      // Expression says MOBILE only, so DESKTOP should be hidden
-      // even though conditionalDisplay says DESKTOP is visible
       expect(result).toBe(false);
     });
 
@@ -229,11 +240,10 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'DESKTOP',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
 
-      // Expression is null, so conditionalDisplay takes over
-      // conditionalDisplay says MOBILE only → DESKTOP hidden
       expect(result).toBe(false);
     });
 
@@ -252,6 +262,7 @@ describe('evaluateWidgetVisibility', () => {
         context: {
           device: 'DESKTOP',
           selectedRecords: [],
+          ...EMPTY_CONDITIONAL_AVAILABILITY_CURRENT_USER_CONTEXT,
         },
       });
 
